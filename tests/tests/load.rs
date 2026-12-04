@@ -3,9 +3,9 @@ use crate::harness::runner::{Outcome, Test};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::{RenderSettings, render_pdf};
 use hayro_jpeg2000::{DecodeSettings, Image};
-use hayro_syntax::Pdf;
 use hayro_syntax::metadata::Metadata;
 use hayro_syntax::object::{DateTime, Dict, ObjectIdentifier, Stream};
+use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use std::sync::Barrier;
 
 fn load_pdf(file: &[u8]) {
@@ -72,7 +72,7 @@ pub(crate) fn tests() -> Vec<Test> {
         ))
     });
 
-    let units: [(&str, fn()); 5] = [
+    let units: [(&str, fn()); 7] = [
         ("load::metadata_in_object_stream", metadata_in_object_stream),
         (
             "load::concurrent_object_stream_resolution",
@@ -87,6 +87,11 @@ pub(crate) fn tests() -> Vec<Test> {
             concurrent_xref_repair_retries_original_entries,
         ),
         ("load::jbig2_globals_chain", jbig2_globals_chain),
+        ("load::encrypted_unknown_cfm", encrypted_unknown_cfm),
+        (
+            "load::encrypted_no_metadata_encryption",
+            encrypted_no_metadata_encryption,
+        ),
     ];
 
     files
@@ -99,9 +104,6 @@ fn read(path: &str) -> Vec<u8> {
 }
 
 fn metadata_in_object_stream() {
-    // Normally, in an encrypted PDF file strings need to be encrypted when they are not
-    // in a stream. Therefore, we need to ensure that no encryption is applied when the object
-    // itself is in an object stream.
     let file = &read("pdfs/custom/metadata_in_object_stream_encrypted.pdf");
     let pdf = Pdf::new(file.to_vec()).unwrap();
 
@@ -151,7 +153,6 @@ fn concurrent_object_stream_resolution() {
                 scope.spawn(move || {
                     barrier.wait();
 
-                    // Objects 6..30 are split between two compressed object streams.
                     for offset in 0..24 {
                         let number = 6 + (thread * 12 + offset) % 24;
                         let value = pdf
@@ -185,7 +186,6 @@ fn concurrent_xref_repair_does_not_panic() {
                             .xref()
                             .get::<Dict<'_>>(ObjectIdentifier::new(3 + thread, 0));
                     } else {
-                        // The catalog's offset is valid even before repair.
                         assert!(pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).is_some());
                     }
                 });
@@ -214,7 +214,6 @@ fn concurrent_xref_repair_retries_original_entries() {
                 scope.spawn(move || {
                     barrier.wait();
 
-                    // Objects 3..11 have incorrect xref offsets.
                     for offset in 0..8 {
                         let number = 3 + (thread + offset) % 8;
                         let value = pdf
@@ -256,4 +255,25 @@ fn jbig2_globals_chain() {
         .get::<Stream<'_>>(ObjectIdentifier::new(3, 0))
         .unwrap();
     let _ = stream.decoded();
+}
+
+fn encrypted_unknown_cfm() {
+    let file = read("pdfs/custom/encrypted_unknown_cfm.pdf");
+
+    assert!(matches!(
+        Pdf::new(file),
+        Err(LoadPdfError::Decryption(
+            DecryptionError::UnsupportedAlgorithm
+        ))
+    ));
+}
+
+fn encrypted_no_metadata_encryption() {
+    let pdf = Pdf::new(read("pdfs/custom/encrypted_no_metadata_encryption.pdf")).unwrap();
+    let stream = pdf
+        .xref()
+        .get::<Stream<'_>>(ObjectIdentifier::new(6, 0))
+        .unwrap();
+
+    assert!(stream.decoded().unwrap().starts_with(b"<?xpacket begin="));
 }
